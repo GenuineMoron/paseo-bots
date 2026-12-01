@@ -2,6 +2,7 @@ import type { PaseoApi } from "./paseo";
 import type { PluginSettings } from "@getpaseo/plugin/server";
 import { BOT_LABEL, EMPTY_LIBRARY, type Bot, type BotSettingsValues, type botSettings, type Library } from "../shared/bot";
 import { ROUTINE_LABEL } from "../shared/chat";
+import { stampedBot } from "../shared/chat-owner";
 import type { BotChats } from "./bot-chats";
 
 // What every server feature needs: the saved settings (read-only on the
@@ -75,8 +76,8 @@ export class BotsHost {
     const snapshot = await this.paseo?.agents.ref(agentId).refresh().catch(() => null);
     if (!snapshot) return null;
     const labels = snapshot.agent.labels ?? {};
-    // Started by the plugin (labelled), or in a bot's folder from anywhere else, such as Paseo's New agent.
-    const botId = labels[BOT_LABEL] ?? (this.botChats ? ((await this.botChats.botForFolder(snapshot.agent.cwd))?.id ?? null) : null);
+    // Started by the plugin (labelled), stamped when made in a bot's folder, or (older chats) in a bot's folder.
+    const botId = labels[BOT_LABEL] ?? stampedBot(snapshot.agent.metadata) ?? (this.botChats ? ((await this.botChats.botForFolder(snapshot.agent.cwd))?.id ?? null) : null);
     if (this.chatBots.size > 500) this.chatBots.clear();
     this.chatBots.set(agentId, botId);
     return botId ? { botId, title: snapshot.agent.title ?? null, routineId: labels[ROUTINE_LABEL] ?? null, labels } : null;

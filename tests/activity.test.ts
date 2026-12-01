@@ -144,19 +144,18 @@ describe("memory journal, daily log and search_chats", () => {
     host.chatOf = async (agentId: string) => (agentId === "other-agent" ? null : { botId: "bot-s", title: "Invoices", routineId: null, labels: {} });
     const scheduler = { finished: async () => {} };
     const journal = new MemoryJournal();
-    const agent = { id: newUuid(), workspaceId: null, parentAgentId: null, provider: "claude", cwd: "/", title: null };
+    const agent = { id: newUuid(), workspaceId: null, parentAgentId: null, provider: "claude", cwd: "/", title: null, background: false, metadata: {} };
 
-    // Paseo's turn_ended event carries no timeline; the turn is read back from the chat.
-    const timeline = [] as never;
+    // Paseo's turn event carries no timeline; the turn is read back from the chat.
     const turn = [
       { type: "user_message", text: "Send the Q3 invoices" },
       { type: "tool_call", name: "mcp__apps__GMAIL_SEND", callId: "1", status: "completed", detail: { type: "unknown", input: null, output: null }, error: null },
       { type: "assistant_message", text: "Sent the three Q3 invoices to Acme." },
     ];
     host.attach({ agents: { ref: () => ({ timeline: { refetch: async () => ({ entries: turn.map((item) => ({ item })) }) } }) } } as never);
-    await turnEnded(host, journal, scheduler, { agent, turnId: "t1", outcome: { kind: "completed" }, timeline });
-    await turnEnded(host, journal, scheduler, { agent: { ...agent, id: "other-agent" }, turnId: "t2", outcome: { kind: "completed" }, timeline });
-    await turnEnded(host, journal, scheduler, { agent, turnId: "t3", outcome: { kind: "canceled", reason: "stopped" }, timeline });
+    await turnEnded(host, journal, scheduler, { agent, turnId: "t1", outcome: { kind: "completed" } });
+    await turnEnded(host, journal, scheduler, { agent: { ...agent, id: "other-agent" }, turnId: "t2", outcome: { kind: "completed" } });
+    await turnEnded(host, journal, scheduler, { agent, turnId: "t3", outcome: { kind: "canceled", reason: "stopped" } });
     expect((await listLogDays("bot-s")).days).toEqual([{ day: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/), lines: 1 }]);
     const [entry] = await recentLogEntries("bot-s", 1);
     expect(entry).toMatchObject({ chat: "Invoices", text: "Sent the three Q3 invoices to Acme. [tools: apps/GMAIL_SEND]" });

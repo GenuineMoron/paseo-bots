@@ -8,7 +8,7 @@ import type { Relay } from "../server/relay";
 import { lastTurn } from "../shared/activity";
 import { appSignIns } from "../shared/apps";
 import { applyBotSetup, BOT_LABEL, EMPTY_LIBRARY, type BotSessionConfig, type Library } from "../shared/bot";
-import { applyAgentUpdate, groupChats } from "../shared/chat-lists";
+import { chatOwner } from "../shared/chat-owner";
 import { NEW_CHAT_LABEL } from "../shared/chat";
 import { proposalIdOf } from "../shared/proposals";
 import { serverToolName, toolCallName } from "../shared/tool-name";
@@ -52,32 +52,20 @@ describe("tool calls from ACP providers", () => {
   });
 });
 
-describe("the bots' chat lists", () => {
-  const chat = (id: string, patch: Record<string, unknown> = {}) => ({ id, labels: {}, workspaceId: null, archivedAt: null, updatedAt: NOW, ...patch });
+describe("which bot a chat belongs to", () => {
+  const chat = (patch: Record<string, unknown> = {}) => ({ labels: {}, metadata: {}, workspaceId: null, archivedAt: null, ...patch });
   const workspaces = { "wks-personal": "personal" };
 
-  it("sorts chats into bots by label, else by the bot workspace they run in", () => {
-    const lists = groupChats(
-      [
-        chat("labelled", { labels: { [BOT_LABEL]: "work" } }),
-        chat("native", { workspaceId: "wks-personal", updatedAt: "2026-09-28T00:00:00.000Z" }),
-        chat("older", { workspaceId: "wks-personal" }),
-        chat("coding", { workspaceId: "wks-elsewhere" }),
-        chat("archived", { labels: { [BOT_LABEL]: "work" }, archivedAt: NOW }),
-      ],
-      workspaces,
-    );
-    expect(Object.fromEntries(Object.entries(lists.byBot).map(([bot, list]) => [bot, list.map((entry) => entry.id)]))).toEqual({ work: ["labelled"], personal: ["native", "older"] });
+  it("reads the label, then the bot stamped on the chat, then the bot workspace it runs in", () => {
+    expect(chatOwner(chat({ labels: { [BOT_LABEL]: "work" }, metadata: { [BOT_LABEL]: "personal" } }), workspaces)).toBe("work");
+    expect(chatOwner(chat({ metadata: { [BOT_LABEL]: "fitness" }, workspaceId: "wks-personal" }), workspaces)).toBe("fitness");
+    expect(chatOwner(chat({ workspaceId: "wks-personal" }), workspaces)).toBe("personal");
+    expect(chatOwner(chat({ workspaceId: "wks-elsewhere" }), workspaces)).toBeNull();
   });
 
-  it("applies agent updates in place and ignores other agents", () => {
-    const lists = groupChats([chat("a", { workspaceId: "wks-personal" })], workspaces);
-    expect(applyAgentUpdate(lists, { kind: "upsert", agent: chat("coding") })).toBe(lists);
-    const added = applyAgentUpdate(lists, { kind: "upsert", agent: chat("b", { workspaceId: "wks-personal", updatedAt: "2026-09-29T00:00:00.000Z" }) });
-    expect(added.byBot.personal!.map((entry) => entry.id)).toEqual(["b", "a"]);
-    const archived = applyAgentUpdate(added, { kind: "upsert", agent: chat("b", { workspaceId: "wks-personal", archivedAt: NOW }) });
-    expect(archived.byBot.personal!.map((entry) => entry.id)).toEqual(["a"]);
-    expect(applyAgentUpdate(archived, { kind: "remove", agentId: "a" }).byBot.personal).toBeUndefined();
+  it("leaves out archived chats and Paseo's background helpers", () => {
+    expect(chatOwner(chat({ labels: { [BOT_LABEL]: "work" }, archivedAt: NOW }), workspaces)).toBeNull();
+    expect(chatOwner(chat({ labels: { [BOT_LABEL]: "work" }, background: true }), workspaces)).toBeNull();
   });
 });
 
@@ -147,17 +135,26 @@ describe("recognising bot chats", () => {
   it("sets up a new agent in a bot's folder and leaves others alone", async () => {
     const { chats } = setup();
     expect(await chats.onCreate({ provider: "claude", cwd: "/home/me/project" })).toBeNull();
-    const config = await chats.onCreate({ provider: "codex", cwd: elsewhere, systemPrompt: "Started by the plugin" });
-    expect(config).toMatchObject({ provider: "hermes-personal", systemPrompt: "Started by the plugin" });
+    const made = await chats.onCreate({ provider: "codex", cwd: elsewhere, systemPrompt: "Started by the plugin" });
+    expect(made?.botId).toBe("hermes");
+    expect(made?.config).toMatchObject({ provider: "hermes-personal", systemPrompt: "Started by the plugin" });
   });
 
   it("adds the plugin's tools to chats started outside it, for bots that use them", async () => {
     const { chats } = setup();
-    expect(Object.keys((await chats.sessionServers({ agentId: "a1", cwd: botDataPath("plain"), labels: {} })) ?? {})).toEqual(["bots"]);
-    expect(await chats.sessionServers({ agentId: "a2", cwd: elsewhere, labels: {} })).toEqual({});
-    expect(await chats.sessionServers({ agentId: "a3", cwd: "/tmp", labels: {} })).toBeNull();
+    const open = (agentId: string, cwd: string, labels: Record<string, string> = {}, metadata: Record<string, unknown> = {}) => chats.onOpen({ agentId, cwd, labels, metadata });
+    // An older chat in the bot's folder gets the tools, and the bot stamped on it.
+    const older = await open("a1", botDataPath("plain"));
+    expect(Object.keys(older?.servers ?? {})).toEqual(["bots"]);
+    expect(older?.stamp).toBe("plain");
+    // A stamped chat is the bot's wherever it runs, and isn't stamped again.
+    const stamped = await open("a2", "/tmp", {}, { [BOT_LABEL]: "plain" });
+    expect(Object.keys(stamped?.servers ?? {})).toEqual(["bots"]);
+    expect(stamped?.stamp).toBeNull();
+    expect(await open("a3", elsewhere)).toEqual({ servers: {}, stamp: "hermes" });
+    expect(await open("a4", "/tmp")).toBeNull();
     // The plugin's own chats carry them in their saved setup; Paseo refuses the same server twice.
-    expect(await chats.sessionServers({ agentId: "a4", cwd: botDataPath("plain"), labels: { [BOT_LABEL]: "plain" } })).toBeNull();
+    expect(await open("a5", botDataPath("plain"), { [BOT_LABEL]: "plain" })).toBeNull();
   });
 
   it("finds bot workspaces and the bot of an unlabelled chat", async () => {

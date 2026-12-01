@@ -82,23 +82,6 @@ export function applyStoredOrdering<T>(items: readonly T[], storedOrder: readonl
 
 export type ChatSort = "manual" | "activity";
 
-export interface OrderableChat {
-  id: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/**
- * Chat order within a bot. "manual" starts from newest-created first and
- * applies the stored order, so rows don't jump when a chat gets a reply;
- * "activity" is most recently updated first.
- */
-export function orderChats<T extends OrderableChat>(chats: readonly T[], sort: ChatSort, storedOrder: readonly string[] = []): T[] {
-  if (sort === "activity") return [...chats].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  const base = [...chats].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  return applyStoredOrdering(base, storedOrder, (chat) => chat.id);
-}
-
 /** Moves `key` one step within `keys` (the full visible order). Returns null at an edge or when missing. */
 export function moveKey(keys: readonly string[], key: string, delta: -1 | 1): string[] | null {
   const index = keys.indexOf(key);

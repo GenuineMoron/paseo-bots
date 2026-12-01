@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { pixelAvatar } from "../shared/avatar";
 import { darkBackground } from "../shared/pixel";
 import { botSettings, BotListUiSchema, DEFAULT_BOT_LIST_UI } from "../shared/bot";
-import { aggregateBuckets, applyStoredOrdering, chatBucket, moveKey, orderChats } from "../shared/sidebar";
+import { aggregateBuckets, applyStoredOrdering, chatBucket, moveKey } from "../shared/sidebar";
 
 describe("chatBucket", () => {
   const base = { status: "idle", pendingPermissions: [], requiresAttention: false, attentionReason: null };
@@ -43,20 +43,6 @@ describe("applyStoredOrdering", () => {
   it("ignores unknown and duplicate keys", () => {
     expect(applyStoredOrdering(["a", "b"], ["x", "b", "b", "a"], key)).toEqual(["b", "a"]);
     expect(applyStoredOrdering(["a", "b"], ["x"], key)).toEqual(["a", "b"]);
-  });
-});
-
-describe("orderChats", () => {
-  const chat = (id: string, createdAt: string, updatedAt: string) => ({ id, createdAt, updatedAt });
-  const chats = [chat("old", "2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z"), chat("new", "2026-02-01T00:00:00Z", "2026-02-02T00:00:00Z")];
-
-  it("sorts manual order newest-created first so replies don't reshuffle rows", () => {
-    expect(orderChats(chats, "manual").map((entry) => entry.id)).toEqual(["new", "old"]);
-    expect(orderChats(chats, "manual", ["old", "new"]).map((entry) => entry.id)).toEqual(["old", "new"]);
-  });
-
-  it("sorts by last activity when asked", () => {
-    expect(orderChats(chats, "activity").map((entry) => entry.id)).toEqual(["old", "new"]);
   });
 });
 

@@ -1,18 +1,15 @@
 import type { PluginPopoverProps, PluginScreenProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
-import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { SidebarSeparator } from "@getpaseo/plugin/client/ui";
 import { useCallback, useState } from "react";
 import { Modal as NativeModal, Pressable, Text, View, useWindowDimensions, type LayoutRectangle } from "react-native";
-import { newBotId, presetFromBot, type Bot } from "../shared/bot";
-import { aggregateBuckets, BUCKET_LABELS, chatBucket, moveKey, moveKeyTo, orderSidebarBots, type ChatBucket } from "../shared/sidebar";
-import { randomSeed } from "../shared/avatar";
-import { exportBotRpc, importBotRpc } from "../shared/rpc";
+import type { Bot } from "../shared/bot";
+import { BUCKET_LABELS, moveKeyTo, orderSidebarBots, type ChatBucket } from "../shared/sidebar";
 import { Avatar } from "./Avatar";
+import { useOutsideBotMenu } from "./bot-menus";
 import { BotsSurface } from "./BotsSurface";
-import { botMenuEntries } from "./BotDialogs";
-import { useBotChats, useBotHost, useChatInvalidation } from "./data";
-import { requestIntent, type BotAction } from "./intent";
+import { useBotHost, useBotStatus } from "./data";
+import { useBotsViewShown } from "./sidebar/presence";
 import { errorText, nativeTokens, useHover, type NativeTokens } from "./native";
 import { ui } from "./typography";
 import { useBotSettings } from "./useBotSettings";
@@ -20,12 +17,17 @@ import { useEscapeToClose } from "./ui/escape";
 import { contextMenuProps, Entries } from "./ui/Menu";
 import { BotSortableList, type BotDragHandle } from "./BotSortableList";
 
-/** The host places header contributions before its Pinned and Workspaces sections. */
+/**
+ * The Bots section at the top of Paseo's sidebar. The host places header contributions before its
+ * Pinned and Workspaces sections. It steps aside while the Bots sidebar view is showing the bots.
+ */
 export function BotShortcuts(props: PluginSidebarItemProps) {
+  return useBotsViewShown() ? null : <BotsSection {...props} />;
+}
+
+function BotsSection(props: PluginSidebarItemProps) {
   const { currentScreen, theme } = props;
   const { settings, commit } = useBotSettings();
-  // Keeps the bots' working and needs-you dots live.
-  useChatInvalidation(props.host);
   const toast = useToast();
   const [collapsed, setCollapsed] = useState(false);
   const bots = settings.status === "ready" ? orderSidebarBots(settings.values.bots, settings.values.sidebarBotOrder) : [];
@@ -83,8 +85,7 @@ function SidebarBot({ bot, active, openScreen, openPopover, theme, layout, host,
   const [anchor, setAnchor] = useState<LayoutRectangle | null>(null);
   const [menuHeight, setMenuHeight] = useState(0);
   const viewport = useWindowDimensions();
-  const chats = useBotChats(useBotHost(bot.hostId, host), bot.id);
-  const bucket = aggregateBuckets((chats.data ?? []).map(chatBucket));
+  const bucket = useBotStatus(useBotHost(bot.hostId, host), bot.id);
   const close = useCallback(() => setAnchor(null), []);
   useEscapeToClose(anchor !== null, close);
   const actions = (point?: LayoutRectangle) => {
@@ -132,50 +133,12 @@ function StatusDot({ tokens, bucket }: { tokens: NativeTokens; bucket: ChatBucke
   return color ? <View accessibilityLabel={BUCKET_LABELS[bucket]} style={{ width: 7, height: 7, borderRadius: 4, marginRight: 4, backgroundColor: color }} /> : null;
 }
 
-/** Uses the nested panel's menu entries and its existing dialogs for complex actions. */
+/** The bot's menu, in a popover on phones and an anchored menu on wide layouts. */
 function BotActions({ botId, theme, layout, host, close, openScreen }: PluginPopoverProps & { botId: string }) {
-  const { settings, commit } = useBotSettings();
-  const toast = useToast();
-  const exportBot = useRpc(exportBotRpc);
-  const importBot = useRpc(importBotRpc);
-  const bot = settings.status === "ready" ? settings.values.bots.find((entry) => entry.id === botId) : undefined;
-  if (!bot) return <Text style={{ padding: 16, color: theme.colors.foregroundMuted }}>Bot unavailable</Text>;
-  const ordered = settings.status === "ready" ? orderSidebarBots(settings.values.bots, settings.values.sidebarBotOrder) : [];
-  const index = ordered.findIndex((entry) => entry.id === botId);
-  const move = (delta: -1 | 1) => void commit((values) => {
-    const next = moveKey(orderSidebarBots(values.bots, values.sidebarBotOrder).map((entry) => entry.id), botId, delta);
-    return next ? { ...values, sidebarBotOrder: next } : values;
-  });
-  const openAction = (action: BotAction) => {
-    close();
-    openScreen({ screenId: "bot-sessions", params: { botId: bot.id, botName: bot.name } });
-    requestIntent({ kind: "bot-action", hostId: host.id, botId: bot.id, action });
-  };
-  const toggle = (key: "pinned" | "archived") => void commit((values) => ({ ...values, sidebarBotOrder: key === "pinned" ? values.sidebarBotOrder?.filter((id) => id !== bot.id) : values.sidebarBotOrder, bots: values.bots.map((entry) => entry.id === bot.id ? { ...entry, [key]: !entry[key], updatedAt: new Date().toISOString() } : entry) }));
-  const duplicate = async () => {
-    const { json } = await exportBot({ bot, includeMemory: false });
-    const { bot: copy } = await importBot({ botId: newBotId(), json });
-    const next = { ...copy, name: `${bot.name} copy`, hostId: bot.hostId, cwd: bot.cwd, alwaysAllow: bot.alwaysAllow, skillIds: bot.skillIds, mcpServerIds: bot.mcpServerIds, avatar: { ...bot.avatar, seed: randomSeed() } };
-    if (await commit((values) => ({ ...values, bots: [...values.bots, next] }))) {
-      close();
-      openScreen({ screenId: "bot-sessions", params: { botId: next.id, botName: next.name } });
-      requestIntent({ kind: "bot-action", hostId: host.id, botId: next.id, action: "settings" });
-    }
-  };
-  return <Entries colors={theme.colors} compact={layout.compact} onClose={close} entries={botMenuEntries({
-    bot,
-    onOpenSettings: () => openAction("settings"),
-    onTogglePin: () => toggle("pinned"),
-    onMoveUp: index > 0 ? () => move(-1) : undefined,
-    onMoveDown: index >= 0 && index < ordered.length - 1 ? () => move(1) : undefined,
-    onRename: () => openAction("rename"),
-    onDuplicate: () => duplicate().catch((error: unknown) => toast.error(`Couldn't duplicate: ${errorText(error)}`)),
-    onExport: () => openAction("export"),
-    onCopyId: () => void copyText(bot.id).then(() => toast.show("Bot ID copied", { variant: "success" })).catch(() => toast.error("Unable to copy")),
-    onSaveAsPreset: () => void commit((values) => ({ ...values, presets: [...(values.presets ?? []), presetFromBot(bot)] })).then((saved) => saved && toast.show(`Saved ${bot.name} as a preset`, { variant: "success" })),
-    onToggleArchive: () => toggle("archived"),
-    onDelete: async () => openAction("delete"),
-  })} />;
+  const entriesFor = useOutsideBotMenu({ hostId: host.id, openScreen });
+  const entries = entriesFor(botId, close);
+  if (!entries) return <Text style={{ padding: 16, color: theme.colors.foregroundMuted }}>Bot unavailable</Text>;
+  return <Entries colors={theme.colors} compact={layout.compact} onClose={close} entries={entries} />;
 }
 
 export function BotSessionsScreen(props: PluginScreenProps) {

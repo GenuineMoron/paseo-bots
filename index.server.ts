@@ -1,5 +1,5 @@
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { ensureBotHome, ensureBotsHome, migrateRenamedPluginData } from "./server/bot-home";
+import { ensureBotHome, ensureBotsHome, hostServerId, migrateRenamedPluginData } from "./server/bot-home";
 import { turnEnded, turnStarted } from "./server/activity";
 import { CommandAllowlist } from "./server/commands";
 import { MemoryJournal } from "./server/journal";
@@ -17,7 +17,7 @@ import { Relay } from "./server/relay";
 import { acceptProposal, dismissProposal, getProposal } from "./server/proposals";
 import { BOT_TOOLS } from "./server/tools";
 import { BotChats } from "./server/bot-chats";
-import { botSettings, EMPTY_LIBRARY } from "./shared/bot";
+import { BOT_LABEL, botSettings, EMPTY_LIBRARY } from "./shared/bot";
 import { shellCommand } from "./shared/commands";
 import {
   commandAllowRpc,
@@ -97,9 +97,9 @@ export default function contribute(server: PluginServerContext) {
   // Every handler and hook receives the plugin's Paseo API; features that start chats need it.
   const attach = ({ paseo }: PluginHandlerContext) => host.attach(paseo);
 
-  server.handle(helloRpc, (_input, context) => {
+  server.handle(helloRpc, async (_input, context) => {
     attach(context);
-    return { scheduler: scheduler.running };
+    return { scheduler: scheduler.running, serverId: await hostServerId() };
   });
   server.handle(ensureBotHomeRpc, (input, context) => {
     attach(context);
@@ -178,34 +178,39 @@ export default function contribute(server: PluginServerContext) {
   server.handle(exportTeamRpc, async (input) => exportTeam(input, await library()));
   server.handle(importTeamRpc, importTeam);
   // Any agent made in a bot's folder is that bot's chat, however it was started (Paseo's New agent included).
-  server.before("agent.create", async ({ request }, context) => {
+  server.addHook("agent.create.before", async ({ request }, context) => {
     host.attach(context.paseo);
     try {
-      const config = await chats.onCreate(request.config);
-      return config ? { ...request, config } : undefined;
+      const made = await chats.onCreate(request.config);
+      return made ? { ...request, config: made.config, metadata: { ...request.metadata, [BOT_LABEL]: made.botId } } : undefined;
     } catch (error) {
       console.error("paseo-bots: couldn't set up a bot chat; it starts with Paseo's defaults", error);
       return undefined;
     }
   });
   // A bot chat started outside the plugin gets its tools and connected apps whenever its session opens.
-  server.before("agent.session_open", async ({ request }, context) => {
+  server.addHook("agent.open.before", async ({ request }, context) => {
     host.attach(context.paseo);
     if (request.purpose === "history") return undefined;
     try {
-      const servers = await chats.sessionServers(request);
-      return servers && Object.keys(servers).length > 0 ? { ...request, mcpServers: { ...request.mcpServers, ...servers } } : undefined;
+      const opened = await chats.onOpen(request);
+      if (!opened || (Object.keys(opened.servers).length === 0 && !opened.stamp)) return undefined;
+      return {
+        ...request,
+        mcpServers: { ...request.mcpServers, ...opened.servers },
+        ...(opened.stamp ? { metadata: { ...request.metadata, [BOT_LABEL]: opened.stamp } } : {}),
+      };
     } catch (error) {
       console.error("paseo-bots: couldn't add the bot tools to a chat", error);
       return undefined;
     }
   });
-  server.on("agent.turn_started", async (event, context) => {
+  server.addHook("agent.turn.before", async (event, context) => {
     host.attach(context.paseo);
     await turnStarted(host, journal, event).catch((error: unknown) => console.error("paseo-bots: couldn't check memory before a turn", error));
   });
   // A bot's saved commands (exact command, exact folder) are approved here instead of asking.
-  server.on("agent.permission_requested", async ({ agent, request }, context) => {
+  server.addHook("agent.permission.before", async ({ agent, request }, context) => {
     host.attach(context.paseo);
     const shell = shellCommand(request, agent.cwd);
     if (!shell) return;
@@ -216,7 +221,7 @@ export default function contribute(server: PluginServerContext) {
       .respondToPermission({ requestId: request.id, response: { behavior: "allow" } })
       .catch((error: unknown) => console.error("paseo-bots: couldn't approve an allowed command", error));
   });
-  server.on("agent.turn_ended", async (event, context) => {
+  server.addHook("agent.turn.after", async (event, context) => {
     host.attach(context.paseo);
     await turnEnded(host, journal, scheduler, event).catch((error: unknown) => console.error("paseo-bots: couldn't record a turn", error));
   });

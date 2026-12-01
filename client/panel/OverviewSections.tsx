@@ -9,7 +9,7 @@ import { teamOf } from "../../shared/groups";
 import { describeSchedule } from "../../shared/routines";
 import { systemPromptRpc } from "../../shared/rpc";
 import { relativeTime } from "../../shared/time";
-import { useBotChats, useBotHost } from "../data";
+import { useBotChatDetails, useBotHost } from "../data";
 import { MONO_FONT, MONO_PROPS } from "../native";
 import { code, codeLine, ui } from "../typography";
 import { useAppsCatalog, useAppsStatus } from "../library/apps";
@@ -157,7 +157,7 @@ export function HistorySection({ colors, bot, history, onRestore }: PanelProps) 
 
 export function UsageSection({ bot, localHost }: PanelProps) {
   const host = useBotHost(bot.hostId, localHost);
-  const chats = useBotChats(host, bot.id);
+  const chats = useBotChatDetails(host, bot.id);
   const list = chats.data ?? [];
   const sum = (pick: (usage: NonNullable<(typeof list)[number]["lastUsage"]>) => number | undefined) =>
     list.reduce((total, chat) => total + (chat.lastUsage ? (pick(chat.lastUsage) ?? 0) : 0), 0);

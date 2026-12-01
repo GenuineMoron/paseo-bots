@@ -6,7 +6,7 @@
 
 Personal bots for [Paseo](https://paseo.sh), like Grok Bot or Hermes Bots. Give each bot instructions, a model, memory, skills and tools, then chat with it in its own workspace or let it run routines.
 
-> **About this fork.** This is a fork of [oliexe/paseo-bots](https://github.com/oliexe/paseo-bots). Bot chats open in Paseo's own chat view, so pictures, files, voice, the model picker, history and phones work exactly as in any other Paseo chat. Bots sit at the top of Paseo's sidebar with a dot while they're working or need you, any chat started in a bot's workspace is that bot's chat, and the plugin's own tools can be switched off per bot for agents that bring their own, such as Hermes. [FORK-NOTES.md](FORK-NOTES.md) explains how it works and what changed.
+> **About this fork.** This is a fork of [oliexe/paseo-bots](https://github.com/oliexe/paseo-bots). Bot chats open in Paseo's own chat view, so pictures, files, voice, the model picker, history and phones work exactly as in any other Paseo chat. Bots sit at the top of Paseo's sidebar with a dot while they're working or need you, any chat started in a bot's workspace is that bot's chat, and the plugin's own tools can be switched off per bot for agents that bring their own, such as Hermes. On Paseo 0.18, Settings → Sidebar → View → **Bots** keeps the bots and their chats in the sidebar while you chat. [FORK-NOTES.md](FORK-NOTES.md) explains how it works and what changed.
 
 ## Core Features
 
@@ -40,7 +40,7 @@ This fork:
 paseo plugin install git:GenuineMoron/paseo-bots
 ```
 
-Or paste `git:GenuineMoron/paseo-bots` into **Settings → Plugins → Plugin source** in Paseo. Requires Paseo 0.14 or later. The plugin id is the same as the original's, so your bots and settings carry over.
+Or paste `git:GenuineMoron/paseo-bots` into **Settings → Plugins → Plugin source** in Paseo. Requires Paseo 0.18 or later. The plugin id is the same as the original's, so your bots and settings carry over.
 
 The original: `paseo plugin install npm:@oliexe/paseo-bots`.
 

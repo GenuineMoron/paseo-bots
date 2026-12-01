@@ -4,9 +4,9 @@ import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Bot, BotGroup } from "../../shared/bot";
 import { groupBots } from "../../shared/groups";
-import { aggregateBuckets, chatBucket } from "../../shared/sidebar";
+import type { ChatBucket } from "../../shared/sidebar";
 import { Avatar, TeamLogo } from "../Avatar";
-import { useBotChats, useBotHost, type LocalHost } from "../data";
+import { useBotHost, useBotStatus, type LocalHost } from "../data";
 import { CONTENT_MAX_WIDTH, nativeTokens, useHover } from "../native";
 import { Button } from "../panel/controls";
 import { ui } from "../typography";
@@ -125,7 +125,7 @@ function Placeholder({ colors, text }: { colors: Colors; text: string }) {
   );
 }
 
-const STATUS: Partial<Record<ReturnType<typeof chatBucket>, { label: string; color: (colors: Colors) => string }>> = {
+const STATUS: Partial<Record<ChatBucket, { label: string; color: (colors: Colors) => string }>> = {
   running: { label: "Working", color: (colors) => colors.statusSuccess },
   needs_input: { label: "Waiting for you", color: (colors) => colors.statusWarning },
   failed: { label: "Failed", color: (colors) => colors.statusDanger },
@@ -133,8 +133,7 @@ const STATUS: Partial<Record<ReturnType<typeof chatBucket>, { label: string; col
 
 function BotCard({ colors, bot, lead, localHost, onPress }: { colors: Colors; bot: Bot; lead: boolean; localHost: LocalHost; onPress(): void }) {
   const host = useBotHost(bot.hostId, localHost);
-  const chats = useBotChats(host, bot.id);
-  const status = STATUS[aggregateBuckets((chats.data ?? []).map(chatBucket))];
+  const status = STATUS[useBotStatus(host, bot.id)];
   const { hovered, hoverProps } = useHover();
   const agent = [bot.provider, bot.model].filter(Boolean).join(" · ");
   return (

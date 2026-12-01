@@ -1,26 +1,22 @@
-import type { PaseoAgent } from "./paseo";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { SettingsAction, SettingsCard } from "@getpaseo/plugin/client/ui";
-import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, type LayoutRectangle, Platform, Text, View } from "react-native";
 import { randomSeed } from "../shared/avatar";
-import { applyDefaults, DEFAULT_BOT_DEFAULTS, EMPTY_LIBRARY, newBotId, newGroupId, presetFromBot, type Bot, type BotGroup, type BotListUi } from "../shared/bot";
+import { applyDefaults, DEFAULT_BOT_DEFAULTS, EMPTY_LIBRARY, newBotId, newGroupId, presetFromBot, type Bot, type BotGroup } from "../shared/bot";
 import { saveTeam, tabOf, teamTabs, withoutBot } from "../shared/groups";
 import { addImportedBots } from "../shared/library";
 import { backStep } from "../shared/back";
-import { displayTitle } from "../shared/chat";
-import { moveKey } from "../shared/sidebar";
-import { chatTranscript } from "../shared/transcript";
 import { exportBotRpc, importBotRpc, importTeamRpc } from "../shared/rpc";
 import { botFromPreset, newBot } from "../shared/templates";
 import { AvatarTheme } from "./Avatar";
-import { botMenuEntries, chatMenuEntries, ExportDialog, NewBotDialog, RenameDialog } from "./BotDialogs";
-import { BotSidebar, type ChatMenuContext, type MenuSource } from "./BotSidebar";
-import { SETUP_PROMPT, useBotChatActions } from "./chats";
-import { botWorkspaceId, fullTimeline, refreshChats, useBotHost, useChatInvalidation, useHostResolver, useProviders, type LocalHost } from "./data";
+import { botMenuEntries, ExportDialog, NewBotDialog, RenameDialog } from "./BotDialogs";
+import { BotSidebar, type ChatInfo, type ChatMenuContext, type MenuSource } from "./BotSidebar";
+import { displayMenuEntries, useChatMenu } from "./bot-menus";
+import { screenOpener, SETUP_PROMPT, useBotChatActions } from "./chats";
+import { useBotHost, useBotWorkspaces, useHostResolver, useProviders, type LocalHost } from "./data";
 import { onIntent, peekIntent, takeIntent } from "./intent";
 import { LibraryView } from "./library/LibraryView";
 import { onLibraryTarget, ScreenScope, type LibraryTarget } from "./navigation";
@@ -38,6 +34,7 @@ import { MenuProvider, useMenu } from "./ui/Menu";
 import { useTooltipTheme } from "./ui/Tooltip";
 import { homeIndicatorInset, useKeyboardHeight } from "./keyboard";
 import { BotPanel, type SectionId } from "./panel/BotPanel";
+import { useBotsViewShown } from "./sidebar/presence";
 import { useBotSettings } from "./useBotSettings";
 import { ui, useTypeScale } from "./typography";
 
@@ -68,17 +65,18 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
   const { settings, latest, commit } = useBotSettings();
   const toast = useToast();
   const menu = useMenu();
-  const queryClient = useQueryClient();
   const localHost: LocalHost = { id: host.id, label: host.label };
   const localProviders = useProviders(useBotHost(null, localHost));
   const resolveHost = useHostResolver(localHost);
+  const chatMenuFor = useChatMenu();
   const exportBot = useRpc(exportBotRpc);
   const importBot = useRpc(importBotRpc);
   const importTeam = useRpc(importTeamRpc);
 
   /** Names this screen to the navigation store: a bot's own screen, or the full surface. */
   const scope = focusedBotId ?? "all";
-  const chatActions = useBotChatActions(navigation);
+  const chatActions = useBotChatActions(screenOpener(navigation));
+  const botsViewShown = useBotsViewShown();
   const [focusedCollapsed, setFocusedCollapsed] = useState(false);
   /** The bot whose settings are open, and the open page (null: the overview). A bot's own screen opens on them on wide layouts. */
   const [panel, setPanel] = useState<{ botId: string; section: SectionId | null } | null>(focusedBotId && !layout.compact ? { botId: focusedBotId, section: null } : null);
@@ -101,7 +99,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   // Re-renders the whole surface when Paseo's interface/content/code sizes change.
   useTypeScale();
-  useChatInvalidation(localHost);
+  const localWorkspaces = useBotWorkspaces(useBotHost(null, localHost));
 
   /** Opens Skills & Tools. Unsaved bot edits are saved first so the library sees them. */
   const enterLibrary = (target: LibraryTarget | null) => {
@@ -191,7 +189,10 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
   const listed = allBots
     .filter((bot) => focusedBotId || listUi.showArchived || !bot.archived)
     .sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  const panelBot = panel ? allBots.find((bot) => bot.id === panel.botId) : undefined;
+  // With the Bots sidebar view showing a bot's chats, the bot's own screen is just its settings.
+  const settingsOnly = Boolean(focusedBotId) && botsViewShown && !layout.compact;
+  const shownPanel = settingsOnly ? (panel ?? { botId: focusedBotId!, section: null }) : panel;
+  const panelBot = shownPanel ? allBots.find((bot) => bot.id === shownPanel.botId) : undefined;
   const archivedCount = allBots.filter((bot) => bot.archived).length;
   const tabs = teamTabs(groups, listed);
   const openTab = focusedBotId ? null : tabs.find((tab) => tab.id === listUi.tab) ?? tabs[0] ?? null;
@@ -328,7 +329,8 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
 
   const openBotMenu = (bot: Bot, anchor: LayoutRectangle, source: MenuSource) => {
     const botHost = resolveHost(bot.hostId);
-    const workspaceId = botWorkspaceId(queryClient, botHost.key, bot.id);
+    // Bot workspaces are known on this host; a bot elsewhere has no Open workspace.
+    const workspaceId = botHost.isLocal ? Object.keys(localWorkspaces).find((id) => localWorkspaces[id] === bot.id) : undefined;
     const openWorkspace = navigation?.openWorkspace;
     menu.open({
       anchor,
@@ -377,77 +379,17 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
       ],
     });
 
-  const openChatMenu = (bot: Bot, chat: PaseoAgent, anchor: LayoutRectangle, source: MenuSource, context: ChatMenuContext) => {
-    const botHost = resolveHost(bot.hostId);
-    const move = (delta: -1 | 1) => {
-      const order = moveKey(context.siblings, chat.id, delta);
-      return order ? () => updateUi((current) => ({ ...current, chatOrder: { ...current.chatOrder, [bot.id]: order } })) : undefined;
-    };
-    const unpin = (current: BotListUi) => ({ ...current, pinnedChats: current.pinnedChats.filter((pin) => pin.chatId !== chat.id) });
+  const openChatMenu = (bot: Bot, chat: ChatInfo, anchor: LayoutRectangle, source: MenuSource, context: ChatMenuContext) =>
     menu.open({
       anchor,
       align: source === "kebab" ? "end" : "start",
       width: 260,
       title: "Chat actions",
-      entries: chatMenuEntries({
-        pinned: context.pinned,
-        onCopyPath: () => (chat.cwd ? copy(chat.cwd, "Path copied") : toast.error("Chat path not available")),
-        onCopyId: () => copy(chat.id, "Chat ID copied"),
-        onCopyTranscript: async () => {
-          if (!botHost.api) {
-            toast.error("Host is not connected");
-            return;
-          }
-          try {
-            const entries = await fullTimeline(botHost.api, chat.id);
-            await copyText(chatTranscript({ title: displayTitle(chat.title), botName: bot.name, entries, exportedAt: new Date() }));
-            toast.show("Transcript copied", { variant: "success" });
-          } catch (error) {
-            toast.error(`Couldn't copy the transcript: ${errorText(error)}`);
-          }
-        },
-        onTogglePin: () =>
-          updateUi((current) =>
-            context.pinned ? unpin(current) : { ...current, pinnedChats: [...current.pinnedChats, { botId: bot.id, chatId: chat.id }] },
-          ),
-        move: context.pinned || listUi.chatSort !== "manual" ? null : { up: move(-1), down: move(1) },
-        onArchive: async () => {
-          if (!botHost.api) {
-            toast.error("Host is not connected");
-            return;
-          }
-          try {
-            await botHost.api.agents.ref(chat.id).archive();
-            if (context.pinned) updateUi(unpin);
-            await refreshChats(queryClient, botHost.key);
-          } catch (error) {
-            toast.error(`Failed to archive chat: ${errorText(error)}`);
-          }
-        },
-      }),
+      entries: chatMenuFor({ bot, chat, context, host: resolveHost(bot.hostId), listUi, updateUi }),
     });
-  };
 
-  const openDisplayMenu = (anchor: LayoutRectangle) => {
-    menu.open({
-      anchor,
-      align: "end",
-      width: 232,
-      title: "Display",
-      entries: [
-        {
-          label: "Archived bots",
-          trailing: listUi.showArchived ? "Shown" : archivedCount ? `Hidden (${archivedCount})` : "Hidden",
-          onSelect: () => updateUi((current) => ({ ...current, showArchived: !current.showArchived })),
-        },
-        {
-          label: "Chat order",
-          trailing: listUi.chatSort === "manual" ? "Manual" : "Last activity",
-          onSelect: () => updateUi((current) => ({ ...current, chatSort: current.chatSort === "manual" ? "activity" : "manual" })),
-        },
-      ],
-    });
-  };
+  const openDisplayMenu = (anchor: LayoutRectangle) =>
+    menu.open({ anchor, align: "end", width: 232, title: "Display", entries: displayMenuEntries(listUi, updateUi, archivedCount) });
 
   const sidebar = (
     <BotSidebar
@@ -500,7 +442,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
   ) : null;
 
   const settingsPanel =
-    panel && panelBot ? (
+    shownPanel && panelBot ? (
       <BotPanel
         key={`${panelBot.id}:${panelVersion}`}
         colors={colors}
@@ -511,7 +453,7 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
         history={settings.values.history}
         library={library}
         groups={groups}
-        section={panel.section}
+        section={shownPanel.section}
         onSection={(section) => setPanel({ botId: panelBot.id, section })}
         onClose={() => setPanel(null)}
         onPatch={(patch) => patchBot(panelBot.id, patch)}
@@ -567,10 +509,12 @@ function BotsSurfaceContent({ theme, layout, host, navigation, focusedBotId }: B
         <>
           {tabProps ? <TeamTabsRow {...tabProps} /> : null}
           <View style={{ flex: 1, flexDirection: "row" }}>
-            <View style={{ width: columns.list, borderRightWidth: 1, borderRightColor: colors.border, backgroundColor: nativeTokens(colors).surfaceSidebar }}>
-              {sidebar}
-              <ResizeHandle side="right" width={columns.list} onResize={setDragWidth} onCommit={commitWidth} />
-            </View>
+            {settingsOnly ? null : (
+              <View style={{ width: columns.list, borderRightWidth: 1, borderRightColor: colors.border, backgroundColor: nativeTokens(colors).surfaceSidebar }}>
+                {sidebar}
+                <ResizeHandle side="right" width={columns.list} onResize={setDragWidth} onCommit={commitWidth} />
+              </View>
+            )}
             <View style={{ flex: 1, minWidth: 0 }}>
               {teamMapView ?? (settingsPanel ? (
                 <View style={{ flex: 1, alignItems: "center" }}>

@@ -12,6 +12,7 @@ Bot chats open in Paseo's own chat view (since 2026-11-10): composer, attachment
 - `chat-agent` runs as a Paseo agent with the bot's provider and model, in `shared/Bots/<bot-id>/`.
 - `chat-native` a chat started with Paseo's own `New tab` in the bot's workspace becomes the bot's chat: the bot's system prompt, and the `bots` tools when the bot has Bot tools on.
 - `chat-back` the bot's avatar button in the workspace header (`Open <Bot>`) goes back to the bot's screen.
+- `chat-sidebar-view` with Settings → Sidebar → `View:` → `Bots`, the sidebar lists each bot (`group "<Bot>"`) with its chats and a `Workspaces` heading below; the top Bots section is gone. A chat button there opens the chat and gets `selected`; the list stays while you move between chats.
 - `chat-log` appends `- HH:MM · from chat "<title>" · <reply>` to `memory/log/<YYYY-MM-DD>.md`.
 
 ## How to get to it (user POV)

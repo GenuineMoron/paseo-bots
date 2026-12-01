@@ -6,6 +6,7 @@ import { ConnectCard } from "./client/cards/ConnectCard";
 import { ProposalCard } from "./client/cards/ProposalCard";
 import { RoutineRunCard } from "./client/cards/RoutineRunCard";
 import { installBotHeaderButtons } from "./client/header-buttons";
+import { botsSidebarView } from "./client/sidebar/BotsSidebarView";
 import { requestIntent } from "./client/intent";
 import { BotsSettings } from "./client/settings/BotsSettings";
 import { installTooltips } from "./client/ui/Tooltip";
@@ -23,6 +24,13 @@ export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: "bots", title: "Bots", Component: BotsSurface });
   client.addScreen({ id: "bot-sessions", title: (params) => params.botName || "Bot sessions", Component: BotSessionsScreen });
   client.addSidebarHeaderItem({ id: "bot-shortcuts", title: "Bots section", Component: BotShortcuts });
+  // Settings → Sidebar → View → Bots: bots and their chats stay in the sidebar while a chat is open.
+  const removeSidebarView = client.addSidebarView({
+    id: "bots",
+    title: "Bots",
+    description: "Your bots and their chats, then your workspaces",
+    Component: botsSidebarView(client),
+  });
   client.addSettingsScreen({ id: "bots", title: "Bots", icon: "Bot", Component: BotsSettings });
   client.addCommandCenterItem({
     id: "open-bots",
@@ -90,6 +98,7 @@ export default function contribute(client: PluginClientContext) {
     Component: ({ item, theme }) => <RoutineRunCard colors={theme.colors} card={item.data} />,
   });
   return () => {
+    removeSidebarView();
     removeHeaderButtons();
     removeTooltips();
   };

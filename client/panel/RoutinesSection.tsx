@@ -9,7 +9,7 @@ import { displayTitle, ROUTINE_LABEL } from "../../shared/chat";
 import { CRON_PRESETS, describeCron, describeSchedule, formatLocalDateTime, nextRun, parseLocalDateTime, scheduleToCron, upcomingRuns, validateCron } from "../../shared/routines";
 import { routineRunNowRpc, routineStatusRpc, routineWebhookRpc, type RoutineRun } from "../../shared/rpc";
 import { relativeTime } from "../../shared/time";
-import { useBotChats, useBotHost, type BotHost } from "../data";
+import { useBotChatDetails, useBotHost, type BotHost } from "../data";
 import { confirmDialog, errorText } from "../native";
 import { useMenu } from "../ui/Menu";
 import { Alert, type BadgeVariant, Button, CardNote, DrillRow, InputField, KebabButton, PressableRow, RowText, SectionLink, SheetFooter, StatusBadge, TextAreaField } from "./controls";
@@ -290,7 +290,7 @@ function RoutineForm({ colors, bot, host, routine, onCancel, onSubmit }: Routine
   const [onceText, setOnceText] = useState(() => formatLocalDateTime(original.kind === "once" ? new Date(original.at) : inAnHour()));
   // Presets rewrite the cron field; remounting it is how Paseo's CadenceEditor resets it too.
   const [cronKey, setCronKey] = useState(0);
-  const chats = useBotChats(host, bot.id);
+  const chats = useBotChatDetails(host, bot.id);
 
   const once = schedule.kind === "once";
   const hook = schedule.kind === "webhook";

@@ -1,6 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { APPS_MCP_NAME } from "../shared/apps";
 import { applyBotSetup, BOT_LABEL, type Bot, type BotSessionConfig, type McpServerConfig } from "../shared/bot";
+import { stampedBot } from "../shared/chat-owner";
 import { TOOLS_MCP_NAME } from "../shared/bot-tools";
 import { NEW_CHAT_LABEL, startBotChat } from "../shared/chat";
 import { newUuid } from "../shared/uuid";
@@ -119,26 +120,33 @@ export class BotChats {
     return [...labelled, ...unlabelled].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, options.limit);
   }
 
-  /** `agent.create`: a new agent in a bot's folder becomes that bot's chat. */
-  async onCreate<Config extends BotSessionConfig>(config: Config): Promise<Config | null> {
+  /**
+   * `agent.create.before`: a new agent in a bot's folder becomes that bot's chat. It gets the bot's
+   * setup, and the bot is stamped into its metadata so lists and the server know it without
+   * looking at folders again.
+   */
+  async onCreate<Config extends BotSessionConfig>(config: Config): Promise<{ config: Config; botId: string } | null> {
     const bot = await this.botForFolder(config.cwd);
     if (!bot) return null;
     const library = await this.host.library();
     // A chat the plugin started already carries the bot's prompt; one from Paseo's New agent gets it here.
     const prompt = config.systemPrompt === undefined ? (await systemPrompt({ bot, local: true }, library, this.host.paseo, await this.host.values())).systemPrompt : "";
-    return applyBotSetup(bot, library, config, prompt);
+    return { config: applyBotSetup(bot, library, config, prompt), botId: bot.id };
   }
 
   /**
-   * `agent.session_open`: the plugin's tools and connected apps for a bot chat started outside
-   * the plugin, such as with Paseo's New agent in the bot's folder, each time its session opens.
-   * Chats the plugin starts (labelled) have them in their saved setup, where their quiet tools can
-   * be pre-approved, and Paseo refuses a chat whose session adds a server its setup already has.
+   * `agent.open.before`, for a bot chat started outside the plugin (Paseo's New agent in the bot's
+   * folder): the plugin's tools and connected apps, each time its session opens, and the bot stamp
+   * for older chats made before stamping. Chats the plugin starts (labelled) carry the tools in
+   * their saved setup, where their quiet tools can be pre-approved; Paseo refuses a session that
+   * adds a server the saved setup already has.
    */
-  async sessionServers(chat: { agentId: string; cwd: string; labels: Readonly<Record<string, string>> }): Promise<Record<string, McpServerConfig> | null> {
+  async onOpen(chat: { agentId: string; cwd: string; labels: Readonly<Record<string, string>>; metadata: Readonly<Record<string, unknown>> }): Promise<{ servers: Record<string, McpServerConfig>; stamp: string | null } | null> {
     if (chat.labels[BOT_LABEL]) return null;
-    const bot = await this.botForFolder(chat.cwd);
-    return bot ? this.pluginServers(bot, chat.agentId) : null;
+    const stamped = stampedBot(chat.metadata);
+    const bot = stamped ? await this.host.bot(stamped) : await this.botForFolder(chat.cwd);
+    if (!bot || bot.archived) return null;
+    return { servers: await this.pluginServers(bot, chat.agentId), stamp: stamped ? null : bot.id };
   }
 
   private async pluginServers(bot: Bot, agentId: string): Promise<Record<string, McpServerConfig>> {

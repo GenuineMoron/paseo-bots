@@ -1,10 +1,10 @@
-import { getPaseoClient, usePaseo, useHosts, useRpc } from "@getpaseo/plugin/client";
+import { getPaseoClient, useAgents, usePaseo, useHosts, useRpc, useWorkspaces, type AgentRef } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo } from "react";
-import { applyAgentUpdate, groupChats, type BotChatLists } from "../shared/chat-lists";
+import { useMemo } from "react";
+import { chatOwner } from "../shared/chat-owner";
 import { paseoToolsState, type PaseoToolsConfig } from "../shared/paseo-tools";
 import { botWorkspacesRpc } from "../shared/rpc";
-import { createPersistedCache } from "./cache";
+import { aggregateBuckets, chatBucket, type ChatBucket, type ChatSort } from "../shared/sidebar";
 import type { PaseoAgent, PaseoApi } from "./paseo";
 import { removeItem } from "./storage";
 
@@ -96,26 +96,53 @@ export function useHostWorkspaces(host: BotHost) {
 }
 
 // ------------------------------------------------------------------ bot chats
+//
+// Lists and status come from Paseo's own live agent state (useAgents): the app keeps it current and
+// knows each chat's real last activity, so viewing a chat doesn't reorder the list. Details only a
+// settings page needs (usage, titles for a picker) are read from the host when that page opens.
 
-const NO_CHATS: PaseoAgent[] = [];
-const CHAT_LIST_KEY = "paseo-bots";
-const chatsKey = (hostKey: string) => [CHAT_LIST_KEY, "chats", hostKey];
-
-type HostChats = BotChatLists<PaseoAgent>;
-
-// Saved per host, so the bots' chats show at once after a restart or on a slow host and refresh behind.
-const savedChats = createPersistedCache<HostChats>({ key: "paseo-bots:chat-lists:v2", maxEntries: 8, maxBytes: 1_000_000 });
-// The custom chat view's stores, retired with it.
-for (const key of ["paseo-bots:chats:v1", "paseo-bots:chat-lists:v1", "@paseo-bots:composer-drafts"]) void removeItem(key);
-
-/** Kept this long after the last screen using them closes (react-query drops unused data after 5 minutes). */
-const KEEP_QUERY_MS = 24 * 3_600_000;
 /** Paseo's page size for agent lists. */
 const AGENT_PAGE = 200;
+const NO_WORKSPACES: Readonly<Record<string, string>> = {};
 
-/** The agent as a saved copy shows it: never mid-turn or waiting on a permission it can't answer. */
-function settled(agent: PaseoAgent): PaseoAgent {
-  return { ...agent, status: "idle", pendingPermissions: [], activeTurn: null };
+// Stores of earlier versions (the custom chat view, then the saved chat lists).
+for (const key of ["paseo-bots:chats:v1", "paseo-bots:chat-lists:v1", "paseo-bots:chat-lists:v2", "@paseo-bots:composer-drafts"]) void removeItem(key);
+
+/** A chat on a host as Paseo's navigation and agent hooks take it. */
+export function agentRef(hostId: string, id: string): AgentRef {
+  return { kind: "agent", key: JSON.stringify([hostId, id]), hostId, id };
+}
+
+/** Workspace id → bot id for the host's bot workspaces. Only this host's plugin knows them. */
+export function useBotWorkspaces(host: BotHost): Readonly<Record<string, string>> {
+  const botWorkspaces = useRpc(botWorkspacesRpc);
+  // Asked again when the host's workspaces change, e.g. a bot's first chat makes its workspace.
+  const workspaceCount = useWorkspaces({ hosts: [host.key] }).length;
+  const query = useQuery({
+    queryKey: ["paseo-bots", "bot-workspaces", host.key, workspaceCount],
+    placeholderData: (previous) => previous,
+    enabled: host.isLocal,
+    staleTime: 60_000,
+    queryFn: async () => Object.fromEntries((await botWorkspaces({})).workspaces.map((entry) => [entry.workspaceId, entry.botId])),
+  });
+  return query.data ?? NO_WORKSPACES;
+}
+
+/** A bot's chats, live: most recently active first, or (for manual order) newest first. */
+export function useBotChatRefs(host: BotHost, botId: string, sort: ChatSort = "activity"): readonly AgentRef[] {
+  const workspaces = useBotWorkspaces(host);
+  return useAgents({
+    hosts: [host.key],
+    where: (agent) => chatOwner(agent, workspaces) === botId,
+    orderBy: sort === "manual" ? ["createdAt", "desc"] : ["lastActivityAt", "desc"],
+  });
+}
+
+/** A bot's most urgent chat state, live: working, needs you, failed, unread, or done. */
+export function useBotStatus(host: BotHost, botId: string): ChatBucket {
+  const workspaces = useBotWorkspaces(host);
+  const groups = useAgents({ hosts: [host.key], where: (agent) => chatOwner(agent, workspaces) === botId, groupBy: (agent) => chatBucket(agent) });
+  return aggregateBuckets(groups.map((group) => group.key as ChatBucket));
 }
 
 async function listAgents(api: PaseoApi): Promise<PaseoAgent[]> {
@@ -130,104 +157,15 @@ async function listAgents(api: PaseoApi): Promise<PaseoAgent[]> {
   return agents;
 }
 
-/** Every bot's chats on a host, from one list of its agents. */
-function useHostChats<T>(host: BotHost, select: (chats: HostChats) => T) {
-  const queryClient = useQueryClient();
-  const botWorkspaces = useRpc(botWorkspacesRpc);
-  const queryKey = chatsKey(host.key);
-  // Phones load the saved lists asynchronously; use them if the first fetch hasn't landed.
-  useEffect(() => {
-    void savedChats.ready.then(() => {
-      const saved = savedChats.get(host.key);
-      if (saved && !queryClient.getQueryData(queryKey)) queryClient.setQueryData(queryKey, saved, { updatedAt: 0 });
-    });
-  }, [host.key]);
+/** A bot's chats with all the host knows about them (usage, titles), read when a settings page opens. */
+export function useBotChatDetails(host: BotHost, botId: string) {
+  const workspaces = useBotWorkspaces(host);
   return useQuery({
-    queryKey,
+    queryKey: ["paseo-bots", "chat-details", host.key, botId, workspaces],
     enabled: !!host.api,
-    // Shown at once if saved, but old: the host is asked as soon as the list mounts.
-    initialData: () => savedChats.get(host.key),
-    initialDataUpdatedAt: 0,
-    gcTime: KEEP_QUERY_MS,
-    // The local host pushes agent updates (useChatInvalidation), so its lists stay current; a
-    // full read now and then catches anything missed while disconnected. Other hosts are polled.
-    staleTime: host.isLocal ? 60_000 : 0,
-    refetchInterval: host.isLocal ? false : 15_000,
-    queryFn: async (): Promise<HostChats> => {
-      // Bot workspaces are known to this host's plugin; on other hosts chats are found by their label.
-      const [agents, owned] = await Promise.all([listAgents(host.api!), host.isLocal ? botWorkspaces({}) : null]);
-      const chats = groupChats(agents, Object.fromEntries((owned?.workspaces ?? []).map((entry) => [entry.workspaceId, entry.botId])));
-      savedChats.set(host.key, { ...chats, byBot: Object.fromEntries(Object.entries(chats.byBot).map(([botId, list]) => [botId, list.map(settled)])) });
-      return chats;
-    },
-    select,
+    staleTime: 15_000,
+    queryFn: async () => (await listAgents(host.api!)).filter((agent) => chatOwner(agent, workspaces) === botId),
   });
-}
-
-/** A bot's live chats, newest first. */
-export function useBotChats(host: BotHost, botId: string) {
-  return useHostChats(host, useCallback((chats: HostChats) => chats.byBot[botId] ?? NO_CHATS, [botId]));
-}
-
-/** One live subscription to agent updates per host connection, however many screens ask for it. */
-const watchers = new WeakMap<object, { count: number; stop(): void }>();
-
-function watchAgents(paseo: PaseoApi, hostKey: string, queryClient: ReturnType<typeof useQueryClient>): () => void {
-  let watcher = watchers.get(paseo);
-  if (!watcher) {
-    let closed = false;
-    let subscription: { release(): Promise<void> } | null = null;
-    const unsubscribe = paseo.agents.subscribe((update) => {
-      const current = queryClient.getQueryData<HostChats>(chatsKey(hostKey));
-      // Before the first list arrives there's nothing to update: the list will include it.
-      if (!current) return;
-      const next = applyAgentUpdate(current, update);
-      if (next !== current) queryClient.setQueryData(chatsKey(hostKey), next);
-    });
-    // The daemon only sends agent updates to sessions that subscribed through a list request.
-    void paseo.agents
-      .list({ page: { limit: 1 }, subscribe: {} })
-      .then((result) => {
-        if (closed) void result.subscription.release();
-        else subscription = result.subscription;
-      })
-      .catch(() => {});
-    watcher = {
-      count: 0,
-      stop: () => {
-        closed = true;
-        unsubscribe();
-        void subscription?.release();
-      },
-    };
-    watchers.set(paseo, watcher);
-  }
-  watcher.count++;
-  const held = watcher;
-  return () => {
-    if (--held.count > 0) return;
-    held.stop();
-    if (watchers.get(paseo) === held) watchers.delete(paseo);
-  };
-}
-
-/** Keeps the local host's chat lists live: each agent update is applied as it arrives. */
-export function useChatInvalidation(local: LocalHost) {
-  const paseo = usePaseo();
-  const queryClient = useQueryClient();
-  useEffect(() => watchAgents(paseo, local.id, queryClient), [paseo, local.id, queryClient]);
-}
-
-/** Re-reads a host's chats, e.g. after starting one. */
-export function refreshChats(queryClient: ReturnType<typeof useQueryClient>, hostKey: string): Promise<void> {
-  return queryClient.invalidateQueries({ queryKey: chatsKey(hostKey) });
-}
-
-/** The bot's workspace on a host, as far as the chat lists know: its own, else its newest chat's. */
-export function botWorkspaceId(queryClient: ReturnType<typeof useQueryClient>, hostKey: string, botId: string): string | undefined {
-  const chats = queryClient.getQueryData<HostChats>(chatsKey(hostKey));
-  const owned = Object.entries(chats?.workspaces ?? {}).find(([, owner]) => owner === botId)?.[0];
-  return owned ?? chats?.byBot[botId]?.find((chat) => chat.workspaceId)?.workspaceId ?? undefined;
 }
 
 /** A chat's whole timeline, oldest first, page by page (a transcript needs all of it). */

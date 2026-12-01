@@ -1,14 +1,15 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { PaseoAgent } from "./paseo";
+import type { PluginAgentSnapshot } from "@getpaseo/plugin";
+import { useAgent, type AgentRef } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Animated, Easing, Platform, Pressable, Text, View, type LayoutRectangle } from "react-native";
 import type { Bot, BotGroup, BotListUi } from "../shared/bot";
 import { displayTitle } from "../shared/chat";
 import type { TeamTab } from "../shared/groups";
-import { aggregateBuckets, BUCKET_LABELS, chatBucket, orderChats, SIDEBAR_GROUP_LIMIT, type ChatBucket } from "../shared/sidebar";
+import { applyStoredOrdering, BUCKET_LABELS, chatBucket, SIDEBAR_GROUP_LIMIT, type ChatBucket } from "../shared/sidebar";
 import { Avatar } from "./Avatar";
-import { useBotChats, useBotHost, type LocalHost } from "./data";
+import { agentRef, useBotChatRefs, useBotHost, useBotStatus, type LocalHost } from "./data";
 import { useOpenLibrary } from "./navigation";
 import { nativeTokens, useHover, type NativeTokens } from "./native";
 import { Splash } from "./Splash";
@@ -23,6 +24,9 @@ type Colors = PluginTheme["colors"];
 
 export type MenuSource = "kebab" | "context";
 
+/** What a chat's menu needs to know about the chat. */
+export type ChatInfo = Pick<PluginAgentSnapshot, "id" | "cwd" | "title">;
+
 export interface ChatMenuContext {
   /** Every unpinned chat of the bot in list order, for Move up / Move down. */
   siblings: string[];
@@ -32,6 +36,13 @@ export interface ChatMenuContext {
 interface BotSidebarProps {
   /** A bot-specific screen has no global bot/team creation controls. */
   focused?: boolean;
+  /**
+   * In Paseo's sidebar (the Bots sidebar view) the list has no footer: new bots, teams and Skills
+   * & Tools are on the Bots screen, which its header's grid button opens.
+   */
+  inSidebar?: { onOpenAll(): void; children?: ReactNode };
+  /** The chat open in Paseo's chat view, highlighted in the list. */
+  activeChatKey?: string | null;
   colors: Colors;
   bots: readonly Bot[];
   /** With teams, the open team tab: the list shows its bots. */
@@ -54,7 +65,7 @@ interface BotSidebarProps {
   onNewChat(bot: Bot): void;
   onNewBot(): void;
   onBotMenu(bot: Bot, anchor: LayoutRectangle, source: MenuSource): void;
-  onChatMenu(bot: Bot, chat: PaseoAgent, anchor: LayoutRectangle, source: MenuSource, context: ChatMenuContext): void;
+  onChatMenu(bot: Bot, chat: ChatInfo, anchor: LayoutRectangle, source: MenuSource, context: ChatMenuContext): void;
   onDisplayMenu(anchor: LayoutRectangle): void;
   onEditTeam(group: BotGroup): void;
   onTeamMap(): void;
@@ -89,7 +100,9 @@ export function BotSidebar(props: BotSidebarProps) {
         contentContainerStyle={{ paddingHorizontal: 8, paddingTop: 2, paddingBottom: 16 }}
       >
         {pins.length > 0 ? <PinnedSection {...props} pins={pins} botById={listedBots} tokens={tokens} /> : null}
-        {shown.length > 0 || hiddenArchivedCount > 0 ? <SectionHeader colors={colors} title={props.focused ? "Sessions" : "Bots"} onDisplayMenu={props.onDisplayMenu} /> : null}
+        {shown.length > 0 || hiddenArchivedCount > 0 || props.inSidebar ? (
+          <SectionHeader colors={colors} title={props.focused ? "Sessions" : "Bots"} onDisplayMenu={props.onDisplayMenu} onOpenAll={props.inSidebar?.onOpenAll} />
+        ) : null}
         {shown.map((bot) => (
           <BotGroup key={bot.id} {...props} tokens={tokens} bot={bot} lead={bot.id === leadId} pinnedIds={pinnedIds} />
         ))}
@@ -107,20 +120,34 @@ export function BotSidebar(props: BotSidebarProps) {
             props.focused ? <EmptyState colors={colors} title="Bot unavailable" description="This bot may have been deleted. Choose another bot from the sidebar." /> : <EmptyState colors={colors} title="No bots yet" description="Create a bot to get started" action={{ icon: "Plus", label: "New bot", onPress: onNewBot }} />
           )
         ) : null}
+        {props.inSidebar?.children}
       </ScrollView>
-      {!props.focused ? <Footer colors={colors} onNewBot={onNewBot} onTeamMap={onTeamMap} /> : null}
+      {!props.focused && !props.inSidebar ? <Footer colors={colors} onNewBot={onNewBot} onTeamMap={onTeamMap} /> : null}
     </View>
   );
 }
 
 // ------------------------------------------------------------------ header / footer / empty
 
-function SectionHeader({ colors, title, onDisplayMenu }: { colors: Colors; title: string; onDisplayMenu(anchor: LayoutRectangle): void }) {
+function SectionHeader({ colors, title, onDisplayMenu, onOpenAll }: { colors: Colors; title: string; onDisplayMenu(anchor: LayoutRectangle): void; onOpenAll?: () => void }) {
   const ref = useRef<View>(null);
   const { hovered, hoverProps } = useHover();
+  const all = useHover();
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingLeft: 8, paddingRight: 4, paddingTop: 4, paddingBottom: 4 }}>
-      <Text style={[{ fontSize: ui(12), color: colors.foregroundMuted }, noSelect]}>{title}</Text>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: 8, paddingRight: 4, paddingTop: 4, paddingBottom: 4 }}>
+      <Text style={[{ flex: 1, fontSize: ui(12), color: colors.foregroundMuted }, noSelect]}>{title}</Text>
+      {onOpenAll ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="All bots"
+          {...tooltip("New bot, teams, Skills & Tools", "bottom")}
+          onPress={onOpenAll}
+          {...all.hoverProps}
+          style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: all.hovered ? colors.surface1 : "transparent" }}
+        >
+          <Icon name="LayoutGrid" size={14} color={colors.foregroundMuted} />
+        </Pressable>
+      ) : null}
       <Pressable
         ref={ref}
         accessibilityRole="button"
@@ -268,21 +295,20 @@ function PinnedSection(props: PinnedProps) {
   );
 }
 
-function PinnedChatRow({ colors, tokens, bot, chatId, localHost, touch, onOpenChat, onChatMenu }: PinnedProps & { bot: Bot; chatId: string }) {
+function PinnedChatRow({ colors, tokens, bot, chatId, localHost, touch, activeChatKey, onOpenChat, onChatMenu }: PinnedProps & { bot: Bot; chatId: string }) {
   const host = useBotHost(bot.hostId, localHost);
-  const chats = useBotChats(host, bot.id);
-  const chat = chats.data?.find((entry) => entry.id === chatId);
-  if (!chat) return null;
+  const chatRef = agentRef(host.key, chatId);
   return (
     <ChatRow
       colors={colors}
       tokens={tokens}
-      chat={chat}
+      chatRef={chatRef}
       bot={bot}
       hoisted
       touch={touch}
-      onPress={() => onOpenChat(bot, chat.id)}
-      onMenu={(anchor, source) => onChatMenu(bot, chat, anchor, source, { siblings: [], pinned: true })}
+      active={chatRef.key === activeChatKey}
+      onPress={() => onOpenChat(bot, chatId)}
+      onMenu={(chat, anchor, source) => onChatMenu(bot, chat, anchor, source, { siblings: [], pinned: true })}
     />
   );
 }
@@ -294,35 +320,36 @@ type GroupProps = BotSidebarProps & { bot: Bot; tokens: NativeTokens; pinnedIds:
 function BotGroup(props: GroupProps) {
   const { colors, tokens, bot, ui: listUi, localHost, touch, pinnedIds, onOpenChat, onNewChat, onChatMenu } = props;
   const host = useBotHost(bot.hostId, localHost);
-  const chats = useBotChats(host, bot.id);
+  const chats = useBotChatRefs(host, bot.id, listUi.chatSort);
+  const status = useBotStatus(host, bot.id);
   const [expanded, setExpanded] = useState(false);
   const isOpen = !listUi.collapsed.includes(bot.id);
 
-  const unpinned = (chats.data ?? []).filter((chat) => !pinnedIds.has(chat.id));
-  const ordered = orderChats(unpinned, listUi.chatSort, listUi.chatOrder[bot.id]);
+  const unpinned = chats.filter((chat) => !pinnedIds.has(chat.id));
+  // Manual order starts newest first; the user's arrangement then fills its own slots.
+  const ordered = listUi.chatSort === "manual" ? applyStoredOrdering(unpinned, listUi.chatOrder[bot.id] ?? [], (chat) => chat.id) : unpinned;
   const siblings = ordered.map((chat) => chat.id);
   const visible = expanded ? ordered : ordered.slice(0, SIDEBAR_GROUP_LIMIT);
-  const loading = !!host.api && chats.isLoading;
   // Collapsed rows carry their chats' most urgent status; open ones leave it to the rows.
-  const aggregate = isOpen ? null : aggregateBuckets(unpinned.map(chatBucket));
+  const aggregate = isOpen ? null : status;
 
   let children: ReactNode = null;
   if (isOpen) {
-    if (loading) children = <SkeletonRows colors={colors} />;
-    else if (ordered.length > 0) {
+    if (ordered.length > 0) {
       children = (
         <>
           {props.focused ? <NewChatGhostRow colors={colors} onPress={() => onNewChat(bot)} /> : null}
-          {visible.map((chat) => (
+          {visible.map((chatRef) => (
             <ChatRow
-              key={chat.id}
+              key={chatRef.key}
               colors={colors}
               tokens={tokens}
-              chat={chat}
+              chatRef={chatRef}
               bot={bot}
               touch={touch}
-              onPress={() => onOpenChat(bot, chat.id)}
-              onMenu={(anchor, source) => onChatMenu(bot, chat, anchor, source, { siblings, pinned: false })}
+              active={chatRef.key === props.activeChatKey}
+              onPress={() => onOpenChat(bot, chatRef.id)}
+              onMenu={(chat, anchor, source) => onChatMenu(bot, chat, anchor, source, { siblings, pinned: false })}
             />
           ))}
           {ordered.length > SIDEBAR_GROUP_LIMIT ? <ShowMoreRow colors={colors} expanded={expanded} onPress={() => setExpanded(!expanded)} /> : null}
@@ -439,24 +466,29 @@ function BotRow({ colors, tokens, bot, lead, touch, isOpen, aggregate, hostLabel
 interface ChatRowProps {
   colors: Colors;
   tokens: NativeTokens;
-  chat: PaseoAgent;
+  chatRef: AgentRef;
   bot: Bot;
   touch: boolean;
+  /** The chat open in Paseo's chat view. */
+  active?: boolean;
   /** Pinned rows sit outside their bot, so they lead with its avatar and name it underneath. */
   hoisted?: boolean;
   onPress(): void;
-  onMenu(anchor: LayoutRectangle, source: MenuSource): void;
+  onMenu(chat: ChatInfo, anchor: LayoutRectangle, source: MenuSource): void;
 }
 
 /** Paseo's workspace row (sidebar-workspace-list.tsx workspaceRow + sidebar-workspace-row-content.tsx). */
-const ChatRow = memo(function ChatRow({ colors, tokens, chat, bot, touch, hoisted, onPress, onMenu }: ChatRowProps) {
+const ChatRow = memo(function ChatRow({ colors, tokens, chatRef, bot, touch, active = false, hoisted, onPress, onMenu }: ChatRowProps) {
+  const chat = useAgent(chatRef);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const kebabRef = useRef<View>(null);
+  // A pinned chat that was archived or removed, or isn't loaded on this client.
+  if (!chat) return null;
   const bucket = chatBucket(chat);
   const title = displayTitle(chat.title);
   const showKebab = hovered || focused || touch;
-  const background = hovered ? colors.surface1 : "transparent";
+  const background = active ? tokens.surfaceSidebarSelected : hovered ? colors.surface1 : "transparent";
   // As in BotRow: the press target sits behind the content and the ⋮ is its sibling, so a
   // kebab press can't also open the chat.
   return (
@@ -484,8 +516,9 @@ const ChatRow = memo(function ChatRow({ colors, tokens, chat, bot, touch, hoiste
         accessibilityRole="button"
         accessibilityLabel={`${title}, ${BUCKET_LABELS[bucket]}`}
         accessibilityHint="Opens the chat"
+        accessibilityState={{ selected: active }}
         onPress={onPress}
-        {...contextMenuProps((anchor) => onMenu(anchor, "context"))}
+        {...contextMenuProps((anchor) => onMenu(chat, anchor, "context"))}
         style={({ pressed }) => ({ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderRadius: 8, backgroundColor: pressed ? colors.surface2 : "transparent" })}
       />
       <View pointerEvents="none" style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, width: "100%" }}>
@@ -493,7 +526,7 @@ const ChatRow = memo(function ChatRow({ colors, tokens, chat, bot, touch, hoiste
           <View style={{ width: 16, height: 20, flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
             <View style={{ position: "relative", width: 16, height: 16 }}>
               <Avatar avatar={bot.avatar} size={16} />
-              {bucket !== "done" ? <StatusBadge colors={colors} tokens={tokens} bucket={bucket} backdrop={hovered ? colors.surface1 : tokens.surfaceSidebar} /> : null}
+              {bucket !== "done" ? <StatusBadge colors={colors} tokens={tokens} bucket={bucket} backdrop={background === "transparent" ? tokens.surfaceSidebar : background} /> : null}
             </View>
           </View>
         ) : (
@@ -517,9 +550,9 @@ const ChatRow = memo(function ChatRow({ colors, tokens, chat, bot, touch, hoiste
       {showKebab ? (
         <View style={{ position: "absolute", top: 8, right: 12, flexDirection: "row" }}>
           {/* A short scrim in the row's colour hides the title's tail under the kebab, as native does. */}
-          {touch ? null : <View pointerEvents="none" style={{ width: 16, backgroundColor: hovered ? colors.surface1 : "transparent" }} />}
-          <View style={{ backgroundColor: colors.surface1 }}>
-            <KebabButton colors={colors} buttonRef={kebabRef} label="Chat actions" onPress={() => void measureAnchor(kebabRef).then((anchor) => anchor && onMenu(anchor, "kebab"))} />
+          {touch ? null : <View pointerEvents="none" style={{ width: 16, backgroundColor: background }} />}
+          <View style={{ backgroundColor: background }}>
+            <KebabButton colors={colors} buttonRef={kebabRef} label="Chat actions" onPress={() => void measureAnchor(kebabRef).then((anchor) => anchor && onMenu(chat, anchor, "kebab"))} />
           </View>
         </View>
       ) : null}
@@ -567,7 +600,7 @@ function NewChatGhostRow({ colors, onPress }: { colors: Colors; onPress(): void 
 }
 
 /** Paseo's SidebarGroupToggleRow. */
-function ShowMoreRow({ colors, expanded, onPress }: { colors: Colors; expanded: boolean; onPress(): void }) {
+export function ShowMoreRow({ colors, expanded, onPress }: { colors: Colors; expanded: boolean; onPress(): void }) {
   const { hovered, hoverProps } = useHover();
   const label = expanded ? "Show less" : "Show more";
   return (
@@ -636,7 +669,7 @@ function KebabButton({ colors, buttonRef, label, box, onPress }: { colors: Color
 // ------------------------------------------------------------------ status glyphs
 
 /** Paseo's WorkspaceStatusIndicator: one 16×20 slot every status shares. */
-function ChatStatusSlot({ colors, tokens, bucket }: { colors: Colors; tokens: NativeTokens; bucket: ChatBucket }) {
+export function ChatStatusSlot({ colors, tokens, bucket }: { colors: Colors; tokens: NativeTokens; bucket: ChatBucket }) {
   let glyph: ReactNode;
   if (bucket === "running") glyph = <StatusRing color={tokens.statusDotRunning} />;
   else if (bucket === "needs_input") glyph = <NeedsInputGlyph colors={colors} tokens={tokens} />;
@@ -762,35 +795,6 @@ function StatusRing({ color, backdrop }: { color: string; backdrop?: string }) {
         <View style={{ ...circle, borderColor: "transparent", borderTopColor: color, opacity: 0.9 }} />
       </Animated.View>
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
-    </View>
-  );
-}
-
-// ------------------------------------------------------------------ skeleton
-
-/** Paseo's SidebarAgentListSkeleton rows, pulsing 0.4–0.8 over a second each way. */
-function SkeletonRows({ colors }: { colors: Colors }) {
-  const pulse = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    const native = Platform.OS !== "web";
-    const animation = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, { toValue: 1, duration: 1000, useNativeDriver: native }),
-        Animated.timing(pulse, { toValue: 0, duration: 1000, useNativeDriver: native }),
-      ]),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [pulse]);
-  const opacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.4, 0.8] });
-  return (
-    <View accessibilityLabel="Loading chats" style={{ gap: 4 }}>
-      {[1, 0.7].map((rowOpacity) => (
-        <View key={rowOpacity} style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, paddingHorizontal: 12, marginLeft: 4, opacity: rowOpacity }}>
-          <Animated.View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.surface2, opacity }} />
-          <Animated.View style={{ flex: 1, height: 12, borderRadius: 2, backgroundColor: colors.surface2, opacity }} />
-        </View>
-      ))}
     </View>
   );
 }

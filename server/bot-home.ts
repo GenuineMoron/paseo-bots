@@ -1,12 +1,27 @@
 import { lstatSync, renameSync, symlinkSync } from "node:fs";
-import { lstat, mkdir, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 // The plugin SDK has no data-directory API; other plugins use
 // `$PASEO_HOME/plugin-data/<plugin-id>`, so this follows that convention.
+function paseoHome(): string {
+  return process.env.PASEO_HOME || join(homedir(), ".paseo");
+}
+
 function pluginDataRoot(): string {
-  return join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugin-data");
+  return join(paseoHome(), "plugin-data");
+}
+
+let serverId: Promise<string | null> | null = null;
+
+/** The id Paseo gave this host (`$PASEO_HOME/server-id`), or null if it can't be read. */
+export function hostServerId(): Promise<string | null> {
+  serverId ??= readFile(join(paseoHome(), "server-id"), "utf8").then(
+    (text) => text.trim() || null,
+    () => null,
+  );
+  return serverId;
 }
 
 export function pluginDataPath(): string {

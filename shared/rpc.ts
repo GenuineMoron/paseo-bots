@@ -46,7 +46,8 @@ export const chatBotRpc = defineRpc({
 export const helloRpc = defineRpc({
   name: "bots.hello",
   input: z.object({}),
-  output: z.object({ scheduler: z.boolean() }),
+  /** `serverId`: the host this plugin runs on, which views that span hosts can't tell otherwise. */
+  output: z.object({ scheduler: z.boolean(), serverId: z.string().nullable() }),
 });
 
 const PromptSectionSchema = z.object({ title: z.string(), text: z.string() });

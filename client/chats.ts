@@ -1,11 +1,11 @@
 import { useAgent, useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/react-native";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
 import { BOT_LABEL, type Bot, type Library } from "../shared/bot";
 import { startBotChat } from "../shared/chat";
 import { chatBotRpc, chatNewRpc, ensureBotHomeRpc, systemPromptRpc } from "../shared/rpc";
-import { refreshChats, type BotHost } from "./data";
+import type { BotHost } from "./data";
 import { errorText } from "./native";
 
 // Bot chats open in Paseo's own chat view: its composer, attachments, images, model picker
@@ -18,21 +18,27 @@ export const SETUP_PROMPT =
 
 type Navigation = PluginSurfaceProps["navigation"];
 
-/** Opens and starts bot chats from a screen. */
-export function useBotChatActions(navigation: Navigation) {
+/** Opens a chat from a plugin screen, on its own host or another. Null on clients that can't. */
+export function screenOpener(navigation: Navigation): ChatOpener | null {
+  return navigation ? (host, agentId) => navigation.openAgent({ agentId, ...(host.isLocal ? {} : { serverId: host.key }) }) : null;
+}
+
+export type ChatOpener = (host: BotHost, agentId: string) => void;
+
+/** Opens and starts bot chats, from a screen or the sidebar (each opens chats its own way). */
+export function useBotChatActions(opener: ChatOpener | null) {
   const newChat = useRpc(chatNewRpc);
   const ensureHome = useRpc(ensureBotHomeRpc);
   const compose = useRpc(systemPromptRpc);
-  const queryClient = useQueryClient();
   const toast = useToast();
   const starting = useRef(new Set<string>());
 
   const open = (host: BotHost, agentId: string) => {
-    if (!navigation) {
+    if (!opener) {
       toast.error("This version of Paseo can't open chats from plugins. Update Paseo to open bot chats.");
       return;
     }
-    navigation.openAgent({ agentId, ...(host.isLocal ? {} : { serverId: host.key }) });
+    opener(host, agentId);
   };
 
   /** A chat on this host comes from the plugin, which gives it the bot's tools; elsewhere it's made through that host. */
@@ -59,7 +65,6 @@ export function useBotChatActions(navigation: Navigation) {
       starting.current.add(bot.id);
       try {
         const agentId = await start(bot, host, library, prompt, title);
-        void refreshChats(queryClient, host.key);
         open(host, agentId);
       } catch (error) {
         toast.error(`Couldn't start a chat with ${bot.name || "the bot"}: ${errorText(error)}`);
