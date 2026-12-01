@@ -1,6 +1,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { botToolName } from "./bot-tools";
+import { toolCallName } from "./tool-name";
 
 // The native timeline accepts at most 64 KiB of plugin data. Reserve room for
 // both the original card and its final edited answer, plus ids/error metadata.
@@ -87,8 +88,8 @@ export const interactionRestoreRpc = defineRpc({ name: "bots.interactions.restor
 export const interactionRespondRpc = defineRpc({ name: "bots.interactions.respond", input: z.object({ ...Address, response: InteractionResponseSchema.optional() }), output: z.object({ interaction: InteractionSchema }) });
 
 /** Recover only our completed tool's structured receipt, never a card mentioned in ordinary output. */
-export function interactionIdOf(call: { name: string; status: string; detail?: unknown; error?: unknown }): string | null {
-  if (botToolName(call.name) !== "show_card" || call.status !== "completed" || call.error) return null;
+export function interactionIdOf(call: { name: string; status: string; detail?: unknown; error?: unknown; metadata?: unknown }): string | null {
+  if (botToolName(toolCallName(call)) !== "show_card" || call.status !== "completed" || call.error) return null;
   let visited = 0;
   const receipt = (value: unknown, depth = 0): string | null => {
     if (depth > 5 || ++visited > 32) return null;
